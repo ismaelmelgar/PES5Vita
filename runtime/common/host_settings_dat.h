@@ -54,8 +54,8 @@ static int settings_valid(const uint8_t *d) {
 static void settings_defaults(uint8_t *d) {
     memset(d, 0, SETTINGS_SIZE);
     d[0] = 2;
-    d[4] = 0x20; d[5] = 0x03;     /* 800 */
-    d[6] = 0x58; d[7] = 0x02;     /* 600 */
+    d[4] = 0xC0; d[5] = 0x03;     /* 960 */
+    d[6] = 0x20; d[7] = 0x02;     /* 544 */
     d[8] = 1; d[9] = 8; d[10] = 1;
     for (int e = 0; e < SETTINGS_NENTRIES; e++) {
         uint8_t *en = d + SETTINGS_ENTRIES + e * SETTINGS_ENTRY_SIZE;

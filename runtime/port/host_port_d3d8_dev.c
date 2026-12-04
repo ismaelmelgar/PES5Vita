@@ -244,7 +244,7 @@ enum {
     /* fil de rendu seulement */
     C_CLEAR, C_DRAW_FVF, C_VS_ARRAYS, C_VS_INDEXED, C_VS_UP, C_VS_INDEXED_UP,
     C_TEX_NEW, C_DEPTH_NEW, C_BUF_NEW, C_TEX_UPLOAD, C_BUF_UPDATE, C_TEX_FREE, C_SURF_FREE, C_BUF_FREE,
-    C_PRESENT,
+    C_PRESENT, C_BB_RESIZE,
 };
 #define C_LAST_STATE C_RESET
 
@@ -527,6 +527,17 @@ static GLuint fbo_for(GLuint color, uint32_t w, uint32_t h, int ds) {
 static void forget_fbos(GLuint color) {
     for (int i = 0; i < s_nfbo;) {
         if (s_fbo[i].color == color) {
+            glDeleteFramebuffers(1, &s_fbo[i].fbo);
+            if (s_fbo[i].own_rb) glDeleteRenderbuffers(1, &s_fbo[i].own_rb);
+            s_fbo[i] = s_fbo[--s_nfbo];
+        } else i++;
+    }
+}
+
+static void forget_fbos_ds(GLuint rb) {
+    if (!rb) return;
+    for (int i = 0; i < s_nfbo;) {
+        if (s_fbo[i].ds_rb == rb) {
             glDeleteFramebuffers(1, &s_fbo[i].fbo);
             if (s_fbo[i].own_rb) glDeleteRenderbuffers(1, &s_fbo[i].own_rb);
             s_fbo[i] = s_fbo[--s_nfbo];
@@ -1382,6 +1393,38 @@ static void ex_buf_free(int i) {
     __atomic_store_n(&b->kind, 0, __ATOMIC_RELEASE);
 }
 
+static void ex_bb_resize(uint32_t nw, uint32_t nh) {
+    leave_programmable();
+    gc_reset();
+    s_vp_valid = 0;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    Res *bb = &s_res[R.bb_tex];
+    forget_fbos(bb->gl);
+    if (bb->gl) glDeleteTextures(1, &bb->gl);
+    glGenTextures(1, &bb->gl);
+    glBindTexture(GL_TEXTURE_2D, bb->gl);
+#if !defined(__vita__)
+    glTexParameteri(GL_TEXTURE_2D, 0x813D /* GL_TEXTURE_MAX_LEVEL */, 0);
+#endif
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); bb->s_min = GL_LINEAR;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR); bb->s_mag = GL_LINEAR;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    bb->s_au = bb->s_av = GL_CLAMP_TO_EDGE;
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)nw, (GLsizei)nh, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    if (R.auto_ds) {
+        Res *ds = &s_res[R.auto_ds];
+        forget_fbos_ds(ds->rb);
+        if (ds->rb) glDeleteRenderbuffers(1, &ds->rb);
+        glGenRenderbuffers(1, &ds->rb);
+        glBindRenderbuffer(GL_RENDERBUFFER, ds->rb);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, (GLsizei)nw, (GLsizei)nh);
+    }
+    R.bb_w = nw; R.bb_h = nh;
+    R.rt = R.bb_surf; R.ds = R.auto_ds; R.rt_dirty = 1;
+    R.vp.x = 0; R.vp.y = 0; R.vp.w = nw; R.vp.h = nh; R.vp.minz = 0; R.vp.maxz = 1;
+}
+
 /* ===================== Exécution des commandes ===================== */
 
 static void exec_cmd(uint32_t op, const uint32_t *a, const uint8_t *p) {
@@ -1404,6 +1447,7 @@ static void exec_cmd(uint32_t op, const uint32_t *a, const uint8_t *p) {
     case C_SURF_FREE: ex_surf_free((int)a[0]); slot = ST_TEX; break;
     case C_BUF_FREE: ex_buf_free((int)a[0]); slot = ST_TEX; break;
     case C_PRESENT: ex_present(a[0], a[1]); slot = ST_PRESENT; break;
+    case C_BB_RESIZE: ex_bb_resize(a[0], a[1]); slot = ST_TEX; break;
     default: host_fatal("Direct3D : commande inconnue %u dans la file", op);
     }
     st_add(slot, host_os_perf_counter() - t0);
@@ -1596,10 +1640,75 @@ static void dv_GetDisplayMode(void) {
 static void dv_SetCursorProperties(void) { STDCALL_RET(4, D3D_OK_); }
 static void dv_SetCursorPosition(void) { STDCALL_RET(4, 0); }
 static void dv_ShowCursor(void) { STDCALL_RET(2, 0); }
+/* Panoramique 16:9 (Hor+) : ajuste PROJ_W (0xE97D30, float) et CULL_W (0xE97D04, int32)
+ * dans la mémoire de PES5.exe et lève le drapeau de recalcul (0xE97FD0) quand le jeu
+ * remet 512 (démarrage, sub_00431760 ou entrée en match sub_00AB57E0). */
+static void widescreen_apply_proj(void) {
+    if (!host_port_widescreen_enabled() || D.bb_w * 3u <= D.bb_h * 4u) return;
+    float ar_corr = 0.75f * (float)D.bb_w / (float)D.bb_h;
+    uint32_t want_proj = f2u(512.0f * ar_corr);                  /* 677.64706f pour 960x544 */
+    uint32_t want_cull = (uint32_t)(512.0f * ar_corr + 0.5f);    /* 678 pour 960x544 */
+    int changed = 0;
+    if (MEM32(0x00E97D30u) == 0x44000000u) {                     /* 512.0f */
+        MEM32(0x00E97D30u) = want_proj;
+        changed = 1;
+    }
+    if (MEM32(0x00E97D04u) == 512u) {
+        MEM32(0x00E97D04u) = want_cull;
+        changed = 1;
+    }
+    if (changed) {
+        MEM8(0x00E97FD0u) = 1u;
+        static int logged;
+        if (!logged) {
+            logged = 1;
+            host_log("  Panoramique 16:9 actif (%ux%u) : PROJ_W=%.5f (0x%08X), CULL_W=%u",
+                     D.bb_w, D.bb_h, u2f(want_proj), want_proj, want_cull);
+        }
+    }
+}
+
+/* Culling de sphères (sub_00425B10 -> sub_00425CC0) : sub_0041A830 appelle sub_00425B10
+ * (qui lit 0xE97CFC = 512) puis SetRenderState(0x99, 0). On recalcule les deux plans
+ * latéraux (0xF75A70 droit, 0xF75A80 gauche) avec PROJ_W (0xE97D30) et la focale D
+ * (0xE97CF0), avec exactement les mêmes signes que 0x00425B49..0x00425BEB. */
+static void widescreen_sphere_frustum(void) {
+    if (!host_port_widescreen_enabled() || D.bb_w * 3u <= D.bb_h * 4u) return;
+    float half_w = 0.5f * u2f(MEM32(0x00E97D30u));
+    float d = u2f(MEM32(0x00E97CF0u));
+    if (half_w <= 0.0f || d <= 0.0f) return;
+    float len = sqrtf(half_w * half_w + d * d);
+    if (len <= 0.0f) return;
+    float vx = half_w / len;
+    float vz = d / len;
+    MEM32(0x00F75A70u) = f2u(-vz);
+    MEM32(0x00F75A74u) = 0u;
+    MEM32(0x00F75A78u) = f2u(vx);
+    MEM32(0x00F75A80u) = f2u(vz);
+    MEM32(0x00F75A84u) = 0u;
+    MEM32(0x00F75A88u) = f2u(vx);
+}
+
 static void dv_Reset(void) {
     uint32_t pp = ARG(1);
-    host_log("  Direct3D : Reset (%ux%u demandé, tampon arrière conservé %ux%u)", MEM32(pp), MEM32(pp + 4), D.bb_w, D.bb_h);
-    put_state(C_RESET, 0, NULL, NULL, 0);
+    uint32_t nw = MEM32(pp), nh = MEM32(pp + 4);
+    if (host_port_widescreen_enabled() && nw && nh && (nw != D.bb_w || nh != D.bb_h)) {
+        render_flush();
+        D.bb_w = nw; D.bb_h = nh;
+        s_res[D.bb_tex].w = nw; s_res[D.bb_tex].h = nh;
+        if (D.auto_ds) { s_res[D.auto_ds].w = nw; s_res[D.auto_ds].h = nh; }
+        D.rt = D.bb_surf; D.ds = D.auto_ds; D.rt_dirty = 1;
+        D.vp.x = 0; D.vp.y = 0; D.vp.w = nw; D.vp.h = nh; D.vp.minz = 0; D.vp.maxz = 1;
+        uint32_t *a;
+        cmd_begin(C_BB_RESIZE, 2, 0, &a);
+        a[0] = nw; a[1] = nh;
+        cmd_end(1);
+        render_flush();
+        host_log("  Direct3D : Reset (%ux%u, tampon arrière redimensionné)", nw, nh);
+    } else {
+        host_log("  Direct3D : Reset (%ux%u demandé, tampon arrière conservé %ux%u)", nw, nh, D.bb_w, D.bb_h);
+        put_state(C_RESET, 0, NULL, NULL, 0);
+    }
     STDCALL_RET(2, D3D_OK_);
 }
 
@@ -1916,7 +2025,10 @@ static void dv_GetDepthStencilSurface(void) {
     MEM32(ARG(1)) = s_res[D.ds].obj;
     STDCALL_RET(2, D3D_OK_);
 }
-static void dv_BeginScene(void) { STDCALL_RET(1, D3D_OK_); }
+static void dv_BeginScene(void) {
+    widescreen_apply_proj();
+    STDCALL_RET(1, D3D_OK_);
+}
 static void dv_EndScene(void) { STDCALL_RET(1, D3D_OK_); }
 
 static void dv_Clear(void) {
@@ -1974,6 +2086,10 @@ static void dv_GetLightEnable(void) { MEM32(ARG(2)) = 0; STDCALL_RET(3, D3D_OK_)
 static void dv_SetClipPlane(void) { STDCALL_RET(3, D3D_OK_); }
 static void dv_SetRenderState(void) {
     uint32_t k = ARG(1), v = ARG(2);
+    if (k == 0x99u) {
+        widescreen_apply_proj();
+        if (v == 0u) widescreen_sphere_frustum();
+    }
     if (k < 256 && D.rs[k] != v) { uint32_t a[2] = { k, v }; put_state(C_RS, 2, a, NULL, 0); }
     STDCALL_RET(3, D3D_OK_);
 }
