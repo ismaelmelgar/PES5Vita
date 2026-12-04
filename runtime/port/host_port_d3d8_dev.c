@@ -27,6 +27,7 @@
  * Pas encore : shaders de pixels, éclairage fixe, matrices de texture, volumes et cubes,
  * blocs d'état. Chaque méthode manquante se signale une fois. */
 #include "host_port.h"
+#include "host_view.h"
 #include "host_gl.h"
 
 #include "host_port_d3d8_shader.h"
@@ -320,7 +321,9 @@ static uint32_t side_alloc(uint32_t n) {
 
 /* Réserve une commande : renvoie où copier ses données (pbytes octets) ; *args reçoit
  * l'emplacement des nargs arguments. À terminer par cmd_end. */
+static uint32_t s_frame_vs;      /* dessins par shader de l'image en cours (thread du jeu) */
 static uint8_t *cmd_begin(uint32_t op, uint32_t nargs, uint32_t pbytes, uint32_t **args) {
+    if (op >= C_VS_ARRAYS && op <= C_VS_INDEXED_UP) s_frame_vs++;
     uint32_t side = pbytes >= SIDE_MIN;
     uint32_t g = side ? side_alloc(pbytes) : 0;
     uint32_t body = (8u + 4u * nargs + 7u) & ~7u;
@@ -920,7 +923,7 @@ static void capture(uint32_t frame) {
 
 /* ===================== Présentation ===================== */
 
-static void present_to_screen(void) {
+static void present_to_screen(int wide) {
     leave_programmable();
     gc_reset();
     s_vp_valid = 0;
@@ -939,9 +942,10 @@ static void present_to_screen(void) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); bb->s_min = GL_LINEAR;
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR); bb->s_mag = GL_LINEAR;
     glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
-    float sx = (float)s_screen_w / (float)R.bb_w, sy = (float)s_screen_h / (float)R.bb_h;
+    float bw = wide ? (float)R.bb_w : (float)R.bb_h * 4.0f / 3.0f;     /* menus : image ramenée au 4:3 */
+    float sx = (float)s_screen_w / bw, sy = (float)s_screen_h / (float)R.bb_h;
     float k = sx < sy ? sx : sy;
-    float hw = (float)R.bb_w * k / (float)s_screen_w, hh = (float)R.bb_h * k / (float)s_screen_h;
+    float hw = bw * k / (float)s_screen_w, hh = (float)R.bb_h * k / (float)s_screen_h;
     float pos[16] = {-hw, hh, 0, 1, hw, hh, 0, 1, -hw, -hh, 0, 1, hw, -hh, 0, 1};
     float tc[8] = {0, 0, 1, 0, 0, 1, 1, 1};                      /* rangée 0 (haut) en haut de l'écran */
     glMatrixMode(GL_PROJECTION); glLoadIdentity();
@@ -960,9 +964,9 @@ static void present_to_screen(void) {
     R.rt_dirty = 1;
 }
 
-static void ex_present(uint32_t frame, uint32_t shot) {
+static void ex_present(uint32_t frame, uint32_t shot, int wide) {
     if (shot) capture(frame);
-    present_to_screen();
+    present_to_screen(wide);
     R.frames = frame;
     STORE(s_done_frames, frame);
 }
@@ -1446,7 +1450,7 @@ static void exec_cmd(uint32_t op, const uint32_t *a, const uint8_t *p) {
     case C_TEX_FREE: ex_tex_free((int)a[0]); slot = ST_TEX; break;
     case C_SURF_FREE: ex_surf_free((int)a[0]); slot = ST_TEX; break;
     case C_BUF_FREE: ex_buf_free((int)a[0]); slot = ST_TEX; break;
-    case C_PRESENT: ex_present(a[0], a[1]); slot = ST_PRESENT; break;
+    case C_PRESENT: ex_present(a[0], a[1], (int)a[2]); slot = ST_PRESENT; break;
     case C_BB_RESIZE: ex_bb_resize(a[0], a[1]); slot = ST_TEX; break;
     default: host_fatal("Direct3D : commande inconnue %u dans la file", op);
     }
@@ -1643,17 +1647,30 @@ static void dv_ShowCursor(void) { STDCALL_RET(2, 0); }
 /* Panoramique 16:9 (Hor+) : ajuste PROJ_W (0xE97D30, float) et CULL_W (0xE97D04, int32)
  * dans la mémoire de PES5.exe et lève le drapeau de recalcul (0xE97FD0) quand le jeu
  * remet 512 (démarrage, sub_00431760 ou entrée en match sub_00AB57E0). */
+static int s_wide_view;          /* 1 : match en 16:9 ; 0 : menus en 4:3 */
+static void widescreen_pick_view(void) {
+    static uint32_t calm;
+    int wide = view_is_wide(s_wide_view, s_frame_vs, &calm);
+    if (wide != s_wide_view)
+        host_log("  Vue %s à l'image %u (%u dessins par shader)", wide ? "16:9" : "4:3", D.frames, s_frame_vs);
+    s_wide_view = wide;
+    s_frame_vs = 0;
+}
 static void widescreen_apply_proj(void) {
     if (!host_port_widescreen_enabled() || D.bb_w * 3u <= D.bb_h * 4u) return;
     float ar_corr = 0.75f * (float)D.bb_w / (float)D.bb_h;
-    uint32_t want_proj = f2u(512.0f * ar_corr);                  /* 677.64706f pour 960x544 */
-    uint32_t want_cull = (uint32_t)(512.0f * ar_corr + 0.5f);    /* 678 pour 960x544 */
+    uint32_t wide_proj = f2u(512.0f * ar_corr);                  /* 677.64706f pour 960x544 */
+    uint32_t wide_cull = (uint32_t)(512.0f * ar_corr + 0.5f);    /* 678 pour 960x544 */
+    uint32_t want_proj = s_wide_view ? wide_proj : 0x44000000u;  /* 512.0f dans les menus */
+    uint32_t want_cull = s_wide_view ? wide_cull : 512u;
+    uint32_t proj = MEM32(0x00E97D30u), cull = MEM32(0x00E97D04u);
     int changed = 0;
-    if (MEM32(0x00E97D30u) == 0x44000000u) {                     /* 512.0f */
+    /* Toute autre valeur vient du jeu : on n'y touche pas. */
+    if (proj != want_proj && (proj == 0x44000000u || proj == wide_proj)) {
         MEM32(0x00E97D30u) = want_proj;
         changed = 1;
     }
-    if (MEM32(0x00E97D04u) == 512u) {
+    if (cull != want_cull && (cull == 512u || cull == wide_cull)) {
         MEM32(0x00E97D04u) = want_cull;
         changed = 1;
     }
@@ -1898,8 +1915,9 @@ static void dv_Present(void) {
     }
     uint32_t shot = 0, *a;
     for (int i = 0; i < s_nshots; i++) if (s_shots[i] == D.frames) shot = 1;
-    cmd_begin(C_PRESENT, 2, 0, &a);
-    a[0] = D.frames; a[1] = shot;
+    widescreen_pick_view();
+    cmd_begin(C_PRESENT, 3, 0, &a);
+    a[0] = D.frames; a[1] = shot; a[2] = (uint32_t)s_wide_view;
     cmd_end(1);
     /* Une image d'avance au plus : la précédente doit être affichée. */
     WAIT_RENDER(LOAD(s_done_frames) + 1u >= D.frames);
