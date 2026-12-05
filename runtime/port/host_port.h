@@ -34,6 +34,8 @@ void host_port_close_kernel_object(uint32_t h);
 uint32_t host_frame_count(void);
 /* Panoramique 16:9 actif par défaut ; désactivé si ux0:data/pes5/43.txt (ou PES5_43=1) existe. */
 int  host_port_widescreen_enabled(void);
+/* ux0:data/pes5/169.txt : 16:9 aussi dans les menus (sinon menus 4:3, matchs 16:9). */
+int  host_port_widescreen_always(void);
 /* Chien de garde (host_port_kernel32.c) : inscription d'un thread qui exécute du code
  * du jeu (start : sa fonction ; 0 pour le thread principal), et démarrage. */
 void host_port_thread_register(uint32_t start);

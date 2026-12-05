@@ -2,6 +2,9 @@
 
 ## Next version
 
+- Widescreen 16:9 (this fork): menus in 4:3 and matches in 16:9 by default, `169.txt` for 16:9 everywhere, `43.txt`
+  for the original 4:3. See the [README](README.md#widescreen-this-fork).
+
 - `construire.sh` finds `PES5.exe` by itself when it is not in `game/`: next to the repository's folder, in the
   game's install folder (from the registry) or in the usual install folders. The `game/` folder now exists in a fresh
   clone, with a `LISEZMOI.txt`.

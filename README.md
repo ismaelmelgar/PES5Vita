@@ -42,6 +42,28 @@ from 0.1 to 1 second, happen at scene changes during matches, while the game con
 - Online play is disabled.
 - The short pauses at scene changes, described above.
 
+## Widescreen (this fork)
+
+This fork adds a real 16:9 picture, not a stretched one: the 3D camera sees more of the pitch to the sides, and the
+software culling is widened so players at the edges are not dropped. It is built into the same package; a file in
+`ux0:data/pes5/` picks the mode:
+
+| Mode | How | Menus | Matches |
+|---|---|---|---|
+| Automatic (default) | no file | 4:3, with black bars at the sides | 16:9, full screen |
+| Always widescreen | `169.txt` | 16:9, stretched | 16:9, full screen |
+| Original 4:3 | `43.txt` (wins over `169.txt`) | 4:3 | 4:3 |
+
+Tested on a PS Vita: both widescreen modes run at the same speed as the original 4:3. The score and the other 2D
+overlays in matches are still stretched.
+
+The automatic mode has no game flag for "in a match", so it counts the 3D draws of each frame: more than 100 means a
+match (matches measure about 170 to 700). It switches back to 4:3 after a quarter of a second with fewer than 40.
+Each switch is written to `ux0:data/pes5/journal.txt` as a `Vue 16:9` or `Vue 4:3` line. The code is in
+`runtime/port/host_port_d3d8_dev.c` (`widescreen_*`) and `runtime/port/host_view.h`; the addresses it changes are
+`0xE97D30` (projection width), `0xE97D04` (culling width), `0xE97FD0` (recalculation flag) and the sphere culling
+planes at `0xF75A70`.
+
 ## Requirements
 
 **The game**
@@ -132,6 +154,8 @@ A file with one of these names in `ux0:data/pes5/`, even empty, changes the foll
 |---|---|
 | `tactile_arriere_off.txt` | turns the rear touch pad (L2/R2) off, if it triggers while holding the console |
 | `son_coupe.txt` | mutes the sound |
+| `169.txt` | widescreen in the menus too (see [Widescreen](#widescreen-this-fork)) |
+| `43.txt` | the original 4:3 picture everywhere |
 | `journal_immediat.txt` | writes each log line at once (to find a crash; slower) |
 | `rendu_direct.txt` | draws in the game's thread instead of a second core (for comparison; slower) |
 

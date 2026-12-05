@@ -44,6 +44,25 @@ les matchs, quand le jeu convertit ses textures.
 - Le jeu en ligne est désactivé.
 - Les brefs arrêts aux changements de scène, décrits plus haut.
 
+## Panoramique (ce fork)
+
+Ce fork ajoute une vraie image 16:9, pas étirée : la caméra 3D voit plus de terrain sur les côtés, et le culling
+logiciel est élargi pour que les joueurs au bord ne disparaissent pas. C'est le même paquet ; un fichier dans
+`ux0:data/pes5/` choisit le mode :
+
+| Mode | Comment | Menus | Matchs |
+|---|---|---|---|
+| Automatique (par défaut) | aucun fichier | 4:3, bandes noires sur les côtés | 16:9, plein écran |
+| Toujours panoramique | `169.txt` | 16:9, étirés | 16:9, plein écran |
+| 4:3 d'origine | `43.txt` (l'emporte sur `169.txt`) | 4:3 | 4:3 |
+
+Essayé sur PS Vita : les deux modes panoramiques tournent aussi vite que le 4:3 d'origine. Le score et les autres
+éléments 2D des matchs restent étirés.
+
+Le mode automatique compte les dessins 3D de chaque image : plus de 100, c'est un match (170 à 700 mesurés). Il revient
+au 4:3 après un quart de seconde sous 40. Chaque bascule est notée dans `ux0:data/pes5/journal.txt` (lignes
+`Vue 16:9` et `Vue 4:3`). Code : `runtime/port/host_port_d3d8_dev.c` (`widescreen_*`) et `runtime/port/host_view.h`.
+
 ## Ce qu'il faut
 
 **Le jeu**
@@ -136,6 +155,8 @@ Un fichier de ce nom dans `ux0:data/pes5/`, même vide, change le comportement s
 |---|---|
 | `tactile_arriere_off.txt` | coupe la surface arrière (L2/R2), si elle se déclenche en tenant la console |
 | `son_coupe.txt` | coupe le son |
+| `169.txt` | panoramique aussi dans les menus (voir [Panoramique](#panoramique-ce-fork)) |
+| `43.txt` | l'image 4:3 d'origine partout |
 | `journal_immediat.txt` | écrit chaque ligne du journal tout de suite (pour chercher un plantage ; plus lent) |
 | `rendu_direct.txt` | dessine dans le thread du jeu au lieu d'un second cœur (comparaison ; plus lent) |
 

@@ -32,6 +32,16 @@ int host_port_widescreen_enabled(void) {
     return cached;
 }
 
+int host_port_widescreen_always(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        char path[512];
+        host_os_data_path("169.txt", path, sizeof path);
+        cached = host_os_stat(path, NULL, NULL) == 0;
+    }
+    return cached;
+}
+
 void host_port_settings_prepare(void) {
     const char *e = getenv("PES5_PAD_PORTS");
     if (e && strcmp(e, "0") == 0) return;

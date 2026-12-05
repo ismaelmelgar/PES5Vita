@@ -1650,7 +1650,7 @@ static void dv_ShowCursor(void) { STDCALL_RET(2, 0); }
 static int s_wide_view;          /* 1 : match en 16:9 ; 0 : menus en 4:3 */
 static void widescreen_pick_view(void) {
     static uint32_t calm;
-    int wide = view_is_wide(s_wide_view, s_frame_vs, &calm);
+    int wide = host_port_widescreen_always() || view_is_wide(s_wide_view, s_frame_vs, &calm);
     if (wide != s_wide_view)
         host_log("  Vue %s à l'image %u (%u dessins par shader)", wide ? "16:9" : "4:3", D.frames, s_frame_vs);
     s_wide_view = wide;
